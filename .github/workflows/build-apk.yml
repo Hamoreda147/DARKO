@@ -28,18 +28,19 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Extract uploaded ZIP
+      - name: Extract DARKO update ZIP
         run: |
+          set -e
+          ZIP_FILE="DARKO-Update-1.0.2.zip"
+          test -f "$ZIP_FILE" || { echo "Missing ZIP file"; exit 1; }
           mkdir extracted
-          ZIP_FILE=$(find . -maxdepth 1 -iname "*.zip" -print -quit)
-          test -n "$ZIP_FILE"
           unzip -q "$ZIP_FILE" -d extracted
           APP_DIR=$(find extracted -name package.json -not -path '*/node_modules/*' -printf '%h\n' | head -n 1)
           test -n "$APP_DIR"
-          echo "APP_DIR=$APP_DIR" >> $GITHUB_ENV
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
 
       - name: Install dependencies
-        run: cd "$APP_DIR" && npm install
+        run: cd "$APP_DIR" && npm install --no-audit --no-fund
 
       - name: Prepare Android
         run: |
@@ -47,18 +48,70 @@ jobs:
           if [ ! -d android ]; then
             npx cap add android
           fi
-          npx capacitor-assets generate --android
           npx cap sync android
+
+      - name: Ensure Android dependency repositories
+        run: |
+          cd "$APP_DIR/android"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path('build.gradle')
+          s = p.read_text()
+          if 'repo.maven.apache.org/maven2' not in s:
+              s = s.replace(
+                  'repositories {',
+                  "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }",
+                  1
+              )
+          if 'allprojects {' not in s:
+              s += """
+          allprojects {
+              repositories {
+                  google()
+                  mavenCentral()
+                  maven { url 'https://repo.maven.apache.org/maven2' }
+              }
+          }
+          """
+          p.write_text(s)
+
+          p = Path('settings.gradle')
+          s = p.read_text()
+          if 'repo.maven.apache.org/maven2' not in s:
+              if 'repositories {' in s:
+                  s = s.replace(
+                      'repositories {',
+                      "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }",
+                      1
+                  )
+              else:
+                  s = "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal(); maven { url 'https://repo.maven.apache.org/maven2' } } }\n" + s
+          p.write_text(s)
+          PY
+
+      - name: Set Android version
+        run: |
+          cd "$APP_DIR"
+          VERSION=$(node -p "require('./package.json').version")
+          GRADLE_FILE=android/app/build.gradle
+          sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode $GITHUB_RUN_NUMBER/" "$GRADLE_FILE"
+          sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"$VERSION\"/" "$GRADLE_FILE"
 
       - name: Build APK
         run: |
           cd "$APP_DIR/android"
           chmod +x gradlew
-          ./gradlew assembleDebug
+          for attempt in 1 2; do
+            ./gradlew assembleDebug --no-daemon --refresh-dependencies && break
+            if [ "$attempt" -eq 2 ]; then exit 1; fi
+            echo "Gradle download failed; retrying once..."
+            sleep 10
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DARKO-APK
+          name: DARKO-APK-1.0.2
           path: extracted/**/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
