@@ -32,7 +32,7 @@ jobs:
         run: |
           set -e
           ZIP_FILE="DARKO-Update-1.0.2.zip"
-          test -f "$ZIP_FILE" || { echo "Missing ZIP file"; exit 1; }
+          test -f "$ZIP_FILE"
           mkdir extracted
           unzip -q "$ZIP_FILE" -d extracted
           APP_DIR=$(find extracted -name package.json -not -path '*/node_modules/*' -printf '%h\n' | head -n 1)
@@ -48,6 +48,8 @@ jobs:
           if [ ! -d android ]; then
             npx cap add android
           fi
+          test -f resources/icon.png
+          npx capacitor-assets generate --android
           npx cap sync android
 
       - name: Ensure Android dependency repositories
@@ -55,36 +57,18 @@ jobs:
           cd "$APP_DIR/android"
           python3 - <<'PY'
           from pathlib import Path
-
           p = Path('build.gradle')
           s = p.read_text()
           if 'repo.maven.apache.org/maven2' not in s:
-              s = s.replace(
-                  'repositories {',
-                  "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }",
-                  1
-              )
+              s = s.replace('repositories {', "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }", 1)
           if 'allprojects {' not in s:
-              s += """
-          allprojects {
-              repositories {
-                  google()
-                  mavenCentral()
-                  maven { url 'https://repo.maven.apache.org/maven2' }
-              }
-          }
-          """
+              s += "\n\nallprojects {\n    repositories {\n        google()\n        mavenCentral()\n        maven { url 'https://repo.maven.apache.org/maven2' }\n    }\n}\n"
           p.write_text(s)
-
           p = Path('settings.gradle')
           s = p.read_text()
           if 'repo.maven.apache.org/maven2' not in s:
               if 'repositories {' in s:
-                  s = s.replace(
-                      'repositories {',
-                      "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }",
-                      1
-                  )
+                  s = s.replace('repositories {', "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }", 1)
               else:
                   s = "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal(); maven { url 'https://repo.maven.apache.org/maven2' } } }\n" + s
           p.write_text(s)
@@ -112,6 +96,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DARKO-APK-1.0.2
+          name: DARKO-APK-1.0.3
           path: extracted/**/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
