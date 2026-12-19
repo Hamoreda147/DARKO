@@ -1,4 +1,3 @@
-
 name: Build Android APK
 
 on:
@@ -8,6 +7,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  ZIP_FILE: darko-apptest.zip
 
 jobs:
   build:
@@ -26,31 +28,45 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: 17
 
-      - name: Extract DARKO update ZIP
+      - name: Extract DARKO ZIP
         run: |
           set -e
-          ZIP_FILE="DARKO-Update-1.0.2.zip"
           test -f "$ZIP_FILE"
           mkdir extracted
           unzip -q "$ZIP_FILE" -d extracted
-          APP_DIR=$(find extracted -name package.json -not -path '*/node_modules/*' -printf '%h\n' | head -n 1)
+          APP_DIR=$(find extracted -name 'capacitor.config.*' -not -path '*/node_modules/*' -printf '%h\n' | head -n 1)
+          if [ -z "$APP_DIR" ]; then
+            APP_DIR=$(find extracted -name package.json -not -path '*/node_modules/*' -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
+          fi
           test -n "$APP_DIR"
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Using app dir: $APP_DIR"
 
       - name: Install dependencies
-        run: cd "$APP_DIR" && npm install --no-audit --no-fund
+        run: cd "$APP_DIR" && npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Prepare Android
+      - name: Add Android and patch it
         run: |
+          set -e
           cd "$APP_DIR"
           if [ ! -d android ]; then
             npx cap add android
           fi
-          test -f resources/icon.png
-          npx capacitor-assets generate --android
-          npx cap sync android
+          python3 scripts/patch-android.py
+
+      - name: App icon (optional)
+        run: |
+          cd "$APP_DIR"
+          if [ -f resources/icon.png ]; then
+            npx --yes @capacitor/assets generate --android
+          else
+            echo "No resources/icon.png - using the default icon"
+          fi
+
+      - name: Sync Android
+        run: cd "$APP_DIR" && npx cap sync android
 
       - name: Ensure Android dependency repositories
         run: |
@@ -96,6 +112,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DARKO-APK-1.0.3
+          name: DARKO-APK-multiplayer
           path: extracted/**/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
