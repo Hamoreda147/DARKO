@@ -1,4 +1,3 @@
-
 name: Build Android APK
 
 on:
@@ -11,6 +10,7 @@ permissions:
 
 env:
   ZIP_FILE: darko.zip
+  APK_NAME: DARKO.apk
 
 jobs:
   build:
@@ -110,9 +110,17 @@ jobs:
             sleep 10
           done
 
+      - name: Rename APK
+        run: |
+          set -e
+          APK_DIR="$APP_DIR/android/app/build/outputs/apk/debug"
+          test -f "$APK_DIR/app-debug.apk"
+          mv "$APK_DIR/app-debug.apk" "$APK_DIR/$APK_NAME"
+          ls -lh "$APK_DIR"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DARKO-APK-multiplayer
-          path: extracted/**/android/app/build/outputs/apk/debug/app-debug.apk
+          name: DARKO
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/debug/${{ env.APK_NAME }}
           if-no-files-found: error
