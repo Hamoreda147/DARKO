@@ -1,5 +1,5 @@
 
-name: Build DARKO APK
+name: Build Android APK
 
 on:
   push:
@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  ZIP_FILE: darko.zip
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,216 +20,99 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check DARKO HTML file
-        run: |
-          if [ ! -f "darko.html" ]; then
-            echo "ERROR: darko.html not found"
-            exit 1
-          fi
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
-      - name: Set up Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: 17
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Install Pillow
-        run: python3 -m pip install --user Pillow
-
-      - name: Create Android project
+      - name: Extract DARKO ZIP
         run: |
-          mkdir -p app/src/main/assets
-          mkdir -p app/src/main/java/com/darko/game
-          mkdir -p app/src/main/res/values
+          set -e
+          test -f "$ZIP_FILE"
+          mkdir extracted
+          unzip -q "$ZIP_FILE" -d extracted
+          APP_DIR=$(find extracted -name 'capacitor.config.*' -not -path '*/node_modules/*' -printf '%h\n' | head -n 1)
+          if [ -z "$APP_DIR" ]; then
+            APP_DIR=$(find extracted -name package.json -not -path '*/node_modules/*' -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)
+          fi
+          test -n "$APP_DIR"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Using app dir: $APP_DIR"
 
-          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-            mkdir -p app/src/main/res/mipmap-$d
-          done
+      - name: Install dependencies
+        run: cd "$APP_DIR" && npm install --legacy-peer-deps --no-audit --no-fund
 
-          cp darko.html app/src/main/assets/darko.html
+      - name: Add Android and patch it
+        run: |
+          set -e
+          cd "$APP_DIR"
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          python3 scripts/patch-android.py
 
-          cat > settings.gradle <<'EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "DARKO"
-          include ':app'
-          EOF
+      - name: App icon (optional)
+        run: |
+          cd "$APP_DIR"
+          if [ -f resources/icon.png ]; then
+            npx --yes @capacitor/assets generate --android
+          else
+            echo "No resources/icon.png - using the default icon"
+          fi
 
-          cat > build.gradle <<'EOF'
-          plugins {
-              id 'com.android.application' version '8.7.3' apply false
-          }
-          EOF
+      - name: Sync Android
+        run: cd "$APP_DIR" && npx cap sync android
 
-          cat > app/build.gradle <<'EOF'
-          plugins {
-              id 'com.android.application'
-          }
-
-          android {
-              namespace 'com.darko.game'
-              compileSdk 35
-
-              defaultConfig {
-                  applicationId 'com.darko.game'
-                  minSdk 23
-                  targetSdk 35
-                  versionCode 1
-                  versionName '1.0'
-              }
-
-              buildTypes {
-                  debug {
-                      applicationIdSuffix ''
-                  }
-                  release {
-                      minifyEnabled false
-                  }
-              }
-          }
-          EOF
-
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET"/>
-              <application
-                  android:allowBackup="true"
-                  android:label="DARKO"
-                  android:icon="@mipmap/ic_launcher"
-                  android:usesCleartextTraffic="true"
-                  android:theme="@style/AppTheme">
-                  <activity
-                      android:name=".MainActivity"
-                      android:configChanges="orientation|screenSize|keyboardHidden"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF
-
-          cat > app/src/main/res/values/styles.xml <<'EOF'
-          <resources>
-              <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-                  <item name="android:fontFamily">sans</item>
-                  <item name="android:statusBarColor">#0b0e16</item>
-                  <item name="android:navigationBarColor">#0b0e16</item>
-                  <item name="android:windowLightStatusBar">false</item>
-              </style>
-          </resources>
-          EOF
-
-          cat > app/src/main/java/com/darko/game/MainActivity.java <<'EOF'
-          package com.darko.game;
-
-          import android.app.Activity;
-          import android.os.Bundle;
-          import android.webkit.WebChromeClient;
-          import android.webkit.WebSettings;
-          import android.webkit.WebView;
-          import android.webkit.WebViewClient;
-
-          public class MainActivity extends Activity {
-              private WebView webView;
-
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-
-                  getWindow().setStatusBarColor(0xff0b0e16);
-                  getWindow().setNavigationBarColor(0xff0b0e16);
-
-                  webView = new WebView(this);
-                  WebSettings settings = webView.getSettings();
-                  settings.setJavaScriptEnabled(true);
-                  settings.setDomStorageEnabled(true);
-                  settings.setDatabaseEnabled(true);
-                  settings.setAllowFileAccess(true);
-                  settings.setMediaPlaybackRequiresUserGesture(false);
-
-                  webView.setWebViewClient(new WebViewClient());
-                  webView.setWebChromeClient(new WebChromeClient());
-
-                  setContentView(webView);
-                  webView.loadUrl("file:///android_asset/darko.html");
-              }
-
-              @Override
-              public void onBackPressed() {
-                  if (webView != null && webView.canGoBack()) {
-                      webView.goBack();
-                  } else {
-                      super.onBackPressed();
-                  }
-              }
-          }
-          EOF
-
+      - name: Ensure Android dependency repositories
+        run: |
+          cd "$APP_DIR/android"
           python3 - <<'PY'
-          import re, base64
           from pathlib import Path
-          from PIL import Image
-          from io import BytesIO
-
-          html = Path('darko.html').read_text(encoding='utf-8', errors='ignore')
-          match = re.search(
-              r'<link[^>]+rel=["\']icon["\'][^>]+href=["\']data:image/png;base64,([^"\']+)',
-              html, re.I
-          )
-
-          if not match:
-              match = re.search(
-                  r'href=["\']data:image/png;base64,([^"\']+)["\'][^>]+rel=["\']icon',
-                  html, re.I
-              )
-
-          if match:
-              img = Image.open(BytesIO(base64.b64decode(match.group(1)))).convert('RGBA')
-          else:
-              img = Image.new('RGBA', (192, 192), '#0b0e16')
-
-          sizes = {
-              'mdpi': 48,
-              'hdpi': 72,
-              'xhdpi': 96,
-              'xxhdpi': 144,
-              'xxxhdpi': 192
-          }
-
-          for density, size in sizes.items():
-              out = Path(f'app/src/main/res/mipmap-{density}/ic_launcher.png')
-              img.resize((size, size), Image.Resampling.LANCZOS).save(out)
+          p = Path('build.gradle')
+          s = p.read_text()
+          if 'repo.maven.apache.org/maven2' not in s:
+              s = s.replace('repositories {', "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }", 1)
+          if 'allprojects {' not in s:
+              s += "\n\nallprojects {\n    repositories {\n        google()\n        mavenCentral()\n        maven { url 'https://repo.maven.apache.org/maven2' }\n    }\n}\n"
+          p.write_text(s)
+          p = Path('settings.gradle')
+          s = p.read_text()
+          if 'repo.maven.apache.org/maven2' not in s:
+              if 'repositories {' in s:
+                  s = s.replace('repositories {', "repositories {\n        maven { url 'https://repo.maven.apache.org/maven2' }", 1)
+              else:
+                  s = "pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal(); maven { url 'https://repo.maven.apache.org/maven2' } } }\n" + s
+          p.write_text(s)
           PY
 
-      - name: Build DARKO APK
-        run: gradle --no-daemon assembleDebug
+      - name: Set Android version
+        run: |
+          cd "$APP_DIR"
+          VERSION=$(node -p "require('./package.json').version")
+          GRADLE_FILE=android/app/build.gradle
+          sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode $GITHUB_RUN_NUMBER/" "$GRADLE_FILE"
+          sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"$VERSION\"/" "$GRADLE_FILE"
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk DARKO.apk
+      - name: Build APK
+        run: |
+          cd "$APP_DIR/android"
+          chmod +x gradlew
+          for attempt in 1 2; do
+            ./gradlew assembleDebug --no-daemon --refresh-dependencies && break
+            if [ "$attempt" -eq 2 ]; then exit 1; fi
+            echo "Gradle download failed; retrying once..."
+            sleep 10
+          done
 
-      - name: Upload DARKO APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DARKO-APK
-          path: DARKO.apk
+          name: DARKO-APK-multiplayer
+          path: extracted/**/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
